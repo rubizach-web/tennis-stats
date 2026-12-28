@@ -338,9 +338,10 @@ function entry(m,r,p){
   return `<section class="st"><div class="chip"><b>${sum}</b><button class="txt" data-a="back">שינוי</button></div>
     <div class="g2 wl${r.me?' three':''}${d.res?' sel':''}">${press('res','W',W,'WON','good')}${press('res','L',d.res==='L','LOST','bad')}${r.me?`<button class="ace" data-a="ace"${any?' disabled':''}>ACE</button>`:''}</div>${body}</section>`;
 }
+const xl=n=>SITE&&n?'<button data-b="excel">ייצוא לאקסל</button>':'';
 function statsBlock(r){
   const used=r.sets.map((s,i)=>i).filter(i=>r.ann.some(a=>a.set===i));
-  return `<div class="tabs">${[-1,...used].map(i=>`<button data-a="set" data-v="${i}" aria-pressed="${setTab===i}">${i<0?'כל המשחק':'מערכה '+(i+1)}</button>`).join('')}</div>${statsView(setTab<0?r.ann:r.ann.filter(a=>a.set===setTab))}`;
+  return `<div class="tabs">${[-1,...used].map(i=>`<button data-a="set" data-v="${i}" aria-pressed="${setTab===i}">${i<0?'כל המשחק':'מערכה '+(i+1)}</button>`).join('')}</div>${xl(r.ann.length)}${statsView(setTab<0?r.ann:r.ann.filter(a=>a.set===setTab))}`;
 }
 function match(m){
   const p=S.docs[m.player]||{name:'שחקן'},r=replay(m),z=stats(r.ann),live=r.over===null&&!m.ended;
@@ -355,7 +356,7 @@ function match(m){
 }
 function allStats(p){
   const ms=matchesOf(p.id).filter(m=>m.points.length);
-  return `<header><div class="in">${top_('p-'+p.id,esc(p.name))}<h1>כל המשחקים</h1><p class="soft">${ms.length===1?'משחק אחד':ms.length+' משחקים'}</p></div></header><main class="in">${statsView(ms.flatMap(m=>replay(m).ann))}</main>`;
+  return `<header><div class="in">${top_('p-'+p.id,esc(p.name))}<h1>כל המשחקים</h1><p class="soft">${ms.length===1?'משחק אחד':ms.length+' משחקים'}</p></div></header><main class="in">${xl(ms.length)}${statsView(ms.flatMap(m=>replay(m).ann))}</main>`;
 }
 function render(){
   const f=document.activeElement, sel=f?.id&&f.id!=='dlg'?'#'+CSS.escape(f.id):f?.dataset?.a?`[data-a="${f.dataset.a}"][data-v="${f.dataset.v??''}"]`:null;
@@ -422,7 +423,83 @@ function restore(t){
   keep();push();bkOpen=false;render();
   toast(n.player+n.match?`שוחזרו: שחקנים ${n.player}, משחקים ${n.match}`:'הכול כבר נמצא כאן');
 }
+/* ---------- Excel export: a small .xlsx writer, so it also works with no connection ---------- */
+const CRC=[...Array(256)].map((_,n)=>{for(let k=0;k<8;k++)n=n&1?0xEDB88320^(n>>>1):n>>>1;return n>>>0});
+function zip(files){
+  const enc=new TextEncoder(),out=[],dir=[];let at=0;
+  for(const [name,text] of files){
+    const n=enc.encode(name),d=enc.encode(text);let c=~0;for(const b of d)c=CRC[(c^b)&255]^(c>>>8);c=~c>>>0;
+    // version, flags (UTF-8), stored, time, date (1.1.1980), crc, sizes, name length, extra length
+    const h=new DataView(new ArrayBuffer(26));[[0,20],[2,0x800],[4,0],[6,0],[8,33]].forEach(([o,v])=>h.setUint16(o,v,true));
+    h.setUint32(10,c,true);h.setUint32(14,d.length,true);h.setUint32(18,d.length,true);h.setUint16(22,n.length,true);
+    const H=new Uint8Array(h.buffer), tail=new DataView(new ArrayBuffer(14));tail.setUint32(10,at,true);
+    out.push(new Uint8Array([80,75,3,4]),H,n,d);
+    dir.push(new Uint8Array([80,75,1,2,20,0]),H,new Uint8Array(tail.buffer),n);
+    at+=30+n.length+d.length;
+  }
+  const size=dir.reduce((a,b)=>a+b.length,0),e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);e.setUint32(12,size,true);e.setUint32(16,at,true);
+  return new Blob([...out,...dir,new Uint8Array(e.buffer)],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+// cell: text, number, null, {p:ratio}, {h:heading}, {d:timestamp}
+function xlsx(sheets){
+  const col=i=>(i>25?String.fromCharCode(64+Math.floor(i/26)):'')+String.fromCharCode(65+i%26);
+  const x=t=>esc(String(t).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g,'').replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g,''));
+  const cell=(v,a,label)=>{
+    if(v===null||v===undefined||v==='')return '';
+    if(typeof v==='number')return `<c r="${a}" s="4"><v>${v}</v></c>`;
+    if(typeof v==='object'&&'p' in v)return v.p===null?'':`<c r="${a}" s="2"><v>${v.p}</v></c>`;
+    if(typeof v==='object'&&'d' in v){const d=new Date(v.d);return `<c r="${a}" s="3"><v>${Math.round(Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())/864e5)+25569}</v></c>`}
+    const h=typeof v==='object';return `<c r="${a}" s="${h?1:label?5:0}" t="inlineStr"><is><t xml:space="preserve">${x(h?v.h:v)}</t></is></c>`};
+  const head='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',M='http://schemas.openxmlformats.org/spreadsheetml/2006/main',R='http://schemas.openxmlformats.org/officeDocument/2006/relationships',P='http://schemas.openxmlformats.org/package/2006/';
+  const T='application/vnd.openxmlformats-officedocument.spreadsheetml.';
+  return zip([
+    ['[Content_Types].xml',`${head}<Types xmlns="${P}content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${T}sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${T}styles+xml"/>${sheets.map((_,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="${T}worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels',`${head}<Relationships xmlns="${P}relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml',`${head}<workbook xmlns="${M}" xmlns:r="${R}"><sheets>${sheets.map((s,i)=>`<sheet name="${x(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')}</sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels',`${head}<Relationships xmlns="${P}relationships">${sheets.map((_,i)=>`<Relationship Id="rId${i+1}" Type="${R}/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length+1}" Type="${R}/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml',`${head}<styleSheet xmlns="${M}"><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1D62A8"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>${[9,164,1].map(n=>`<xf numFmtId="${n}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center"/></xf>`).join('')}<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="right" readingOrder="2"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ...sheets.map((s,i)=>[`xl/worksheets/sheet${i+1}.xml`,`${head}<worksheet xmlns="${M}"><sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ${s.side?'xSplit="1" ':''}ySplit="1" topLeftCell="${s.side?'B':'A'}2" activePane="${s.side?'bottomRight':'bottomLeft'}" state="frozen"/></sheetView></sheetViews><cols>${s.rows[0].map((_,c)=>`<col min="${c+1}" max="${c+1}" width="${s.w?.[c]??14}" customWidth="1"/>`).join('')}</cols><sheetData>${s.rows.map((row,n)=>`<row r="${n+1}">${row.map((v,c)=>cell(v,col(c)+(n+1),s.side&&!c)).join('')}</row>`).join('')}</sheetData></worksheet>`])
+  ]);
+}
+const ratio=(a,b)=>({p:b?a/b:null});
+const METRICS=[['נקודות'],['נקודות ששוחקו',z=>z.n],['נקודות שהשחקן לקח',z=>z.won],['אחוז נקודות שהשחקן לקח',z=>ratio(z.won,z.n)],['נקודות כמגיש',z=>z.sp],['אחוז נקודות שנלקחו כמגיש',z=>ratio(z.spw,z.sp)],['נקודות כמקבל',z=>z.rp],['אחוז נקודות שנלקחו כמקבל',z=>ratio(z.rpw,z.rp)],
+  ['סרב'],['סרב ראשון שנכנס',z=>z.in1],['אחוז סרב ראשון',z=>ratio(z.in1,z.in1+z.in2+z.df)],['סרב שני שנכנס',z=>z.in2],['אחוז סרב שני',z=>ratio(z.in2,z.in2+z.df)],['אחוז ניצחון אחרי סרב ראשון',z=>ratio(z.w1,z.in1)],['אחוז ניצחון אחרי סרב שני',z=>ratio(z.w2,z.in2)],['אייסים',z=>z.ace],['דאבלים',z=>z.df],['נקודות ישירות על הסרב',z=>z.svFree],['אחוז נקודות ישירות על הסרב',z=>ratio(z.svFree,z.sp)],
+  ...Object.entries(PLACE).flatMap(([k,n])=>[[`סרבים ל-${n}`,z=>z.pl[k][0]],[`אחוז ניצחון אחרי סרב ל-${n}`,z=>ratio(z.pl[k][1],z.pl[k][0])]]),
+  ['ריטרן'],['ריטרן שנכנס',z=>z.rin],['אחוז ריטרן',z=>ratio(z.rin,z.rin+z.rl)],['ריטרן שלא הוחזר',z=>z.rl],['ריטרן Good',z=>z.good],['ריטרן Weak',z=>z.weak],['נקודות ישירות על הריטרן',z=>z.rtFree],['אחוז נקודות ישירות על הריטרן',z=>ratio(z.rtFree,z.rp)],
+  ['סיום נקודות'],['ווינרים',z=>z.win],['טעויות לא מחויבות',z=>z.unf],['טעויות מחויבות',z=>z.forc],['ווינרים של היריב',z=>z.owin],['טעויות לא מחויבות של היריב',z=>z.ounf],['טעויות מחויבות של היריב',z=>z.ofor],['דאבלים של היריב',z=>z.odf],
+  ['חבטות של השחקן'],...['serve','ret',...Object.keys(SHOTS)].flatMap(k=>{const n={serve:'Serve',ret:'Return'}[k]||SHOTS[k][0];return [[n+': נחבטו',z=>z.shot[k][0]],[n+': נכנסו',z=>z.shot[k][1]],[n+': אחוז',z=>ratio(z.shot[k][1],z.shot[k][0])]]}),
+  ['החבטה האחרונה של השחקן'],...Object.entries(ENDS).flatMap(([k,n])=>['Winner','Unforced','Forced'].map((t,i)=>[`${n}: ${t}`,z=>z.end[k][i]]))];
+function summary(cols){ // [[title, annotated points], …]
+  const zs=cols.map(c=>stats(c[1]));
+  return {name:'סיכום',side:true,w:[38,...cols.map(()=>16)],rows:[[{h:'נתון'},...cols.map(c=>({h:c[0]}))],...METRICS.map(([n,f])=>f?[n,...zs.map(f)]:[{h:n},...zs.map(()=>({h:''}))])]};
+}
+function pointRows(m){
+  return replay(m).ann.map((p,i)=>{
+    const b=replay({...m,points:m.points.slice(0,i)}),w=won(p),c=p.c||{},s=b.sets.at(-1).g;
+    const how=p.k==='df'?'Double fault של השחקן':p.k==='odf'?'Double fault של היריב':p.k==='rl'?'ריטרן לא הוחזר':!p.how?'ללא פירוט':p.how==='win'?(w?'Winner של השחקן':'Winner של היריב'):`${p.how==='unf'?'Unforced':'Forced'} ${w?'של היריב':'של השחקן'}`;
+    return [i+1,p.set+1,`${s[0]}:${s[1]}`,`${b.pts[0]}:${b.pts[1]}`,p.me?'השחקן':'היריב',p.srv?(p.srv==='1'?'1st':'2nd'):p.k==='df'?'Double':'',p.pl?PLACE[p.pl]:'',p.ret?RET[p.ret]:p.k==='rl'?'Lose':'',...Object.keys(SHOTS).map(k=>c[k]||null),w?'WON':'LOST',how,p.st?ENDS[p.st]:''];
+  });
+}
+const PCOLS=['נקודה','מערכה','משחקונים','ניקוד לפני','מגיש','סרב','כיוון','ריטרן',...Object.values(SHOTS).map(v=>v[0]),'תוצאה','איך נגמרה','חבטה אחרונה'], PW=[8,8,11,11,10,9,9,9,8,8,12,18,8,9,24,14];
+const verdict=(m,r)=>r.over===0?'ניצחון':r.over===1?'הפסד':m.ended?'הופסק':'פתוח';
+const day=t=>new Date(t).toLocaleDateString('he-IL');
+function book(d){
+  const one=d.kind==='match', p=one?S.docs[d.player]:d, ms=one?[d]:matchesOf(d.id).filter(m=>m.points.length).reverse();
+  const rs=ms.map(replay), info={name:'משחקים',w:[20,20,26,13,11,24],rows:[['שחקן','יריב','תחרות','תאריך','תוצאה','מערכות'].map(h=>({h})),...ms.map((m,i)=>[p.name,m.opp,m.event,{d:m.created},verdict(m,rs[i]),rs[i].sets.map(setTxt).join('  ')])]};
+  if(one){const r=rs[0],used=r.sets.map((_,i)=>i).filter(i=>r.ann.some(a=>a.set===i));
+    return {name:`${p.name} נגד ${d.opp}`,sheets:[summary([['כל המשחק',r.ann],...used.map(i=>['מערכה '+(i+1),r.ann.filter(a=>a.set===i)])]),info,{name:'נקודות',w:PW,rows:[PCOLS.map(h=>({h})),...pointRows(d)]}]}}
+  return {name:p.name+' כל המשחקים',sheets:[summary([['כל המשחקים',rs.flatMap(r=>r.ann)],...ms.map((m,i)=>[`${m.opp} ${day(m.created)}`,rs[i].ann])]),info,{name:'נקודות',w:[20,13,...PW],rows:[['יריב','תאריך',...PCOLS].map(h=>({h})),...ms.flatMap(m=>pointRows(m).map(x=>[m.opp,{d:m.created},...x]))]}]};
+}
+async function deliver(blob,name){
+  const f=new File([blob],name,{type:blob.type});
+  // on a phone the share sheet can save the file, open it in Excel or send it
+  if(matchMedia('(pointer:coarse)').matches&&navigator.canShare?.({files:[f]})){
+    try{return await navigator.share({files:[f]})}catch(e){if(e.name==='AbortError')return}}
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
 const tool={
+  async excel(){const b=book(S.docs[V.id]);await deliver(xlsx(b.sheets),b.name.replace(/[\\/:*?"<>|]+/g,' ').trim()+'.xlsx')},
   async copy(){try{await navigator.clipboard.writeText(backup());toast('הגיבוי הועתק')}catch{const t=$('#bktxt');t.value=backup();t.select();toast('סמן את הטקסט והעתק אותו')}},
   file(){const a=document.createElement('a'),d=new Date();a.href=URL.createObjectURL(new Blob([backup()],{type:'application/json'}));a.download=`tennis-stats-${d.getFullYear()}-${d.getMonth()+1}-${d.getDate()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)},
   async restore(){const f=$('#bkfile').files[0],t=$('#bktxt').value.trim();if(!f&&!t)return toast('צריך להדביק גיבוי או לבחור קובץ');restore(t||await f.text())},
